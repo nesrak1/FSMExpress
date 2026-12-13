@@ -8,6 +8,7 @@ using DrawingColor = System.Drawing.Color;
 using EngineColor = FSMExpress.PlayMaker.Structs.Color;
 
 namespace FSMExpress.PlayMaker;
+
 public class FsmPlaymaker : IFsmMonoBehaviour
 {
     public int Version { get; set; } = -1;
@@ -26,17 +27,28 @@ public class FsmPlaymaker : IFsmMonoBehaviour
     const string PM_NAMESPACE = "HutongGames.PlayMaker";
     const string PM_ASSEMBLY = "PlayMaker.dll";
 
-    public FsmPlaymaker(IAssetField field)
+    public FsmPlaymaker(IAssetField field, IAssetField? tmplField)
     {
-        Version = field.GetValue<int>("dataVersion");
-        Name = field.GetValue<string>("name");
+        var mainField = tmplField ?? field;
+
+        Version = mainField.GetValue<int>("dataVersion");
+        Name = mainField.GetValue<string>("name");
         GoName = string.Empty; // needs filling from outside of constructor
 
-        var startStateName = field.GetValue<string>("startState");
-        States = field.GetValueArray("states", x => new FsmState(x));
-        Events = field.GetValueArray("events", x => new FsmEvent(x));
-        GlobalTransitions = field.GetValueArray("globalTransitions", x => new FsmTransition(x));
-        Variables = new FsmVariables(field.GetField("variables"));
+        var startStateName = mainField.GetValue<string>("startState");
+        States = mainField.GetValueArray("states", x => new FsmState(x));
+        Events = mainField.GetValueArray("events", x => new FsmEvent(x));
+        GlobalTransitions = mainField.GetValueArray("globalTransitions", x => new FsmTransition(x));
+        Variables = new FsmVariables(mainField.GetField("variables"));
+        if (tmplField is not null)
+        {
+            // if we were to ever support writing, we couldn't do this because
+            // we "forget" which variable is from the template and which is
+            // from the main FSM. but we're not there yet, so why not replace.
+            var topVariables = new FsmVariables(field.GetField("variables"));
+            Variables.LoadNonTemplateValues(topVariables);
+        }
+
         StartState = States.Find(s => s.Name == startStateName);
     }
 
@@ -70,6 +82,9 @@ public class FsmPlaymaker : IFsmMonoBehaviour
             docNode.Bounds = new RectangleF(statePos.X, statePos.Y, statePos.Width, statePos.Height);
 
             var stateColor = state.ColorIndex;
+            if (stateColor >= STATE_COLORS.Length)
+                stateColor = (byte)(STATE_COLORS.Length - 1); // todo: fix new colors!
+
             docNode.NodeColor = STATE_COLORS[stateColor];
             docNode.TransitionColor = TRANSITION_COLORS[stateColor];
 
@@ -196,7 +211,7 @@ public class FsmPlaymaker : IFsmMonoBehaviour
     {
         if (values.Count > 0)
         {
-            AddVariableClassToDoc(doc, "FsmMaterial", PM_NAMESPACE, PM_ASSEMBLY);
+            AddVariableClassToDoc(doc, name, PM_NAMESPACE, PM_ASSEMBLY);
             foreach (var variable in values)
             {
                 var docVarVal = new FsmPlaymakerValue(variable, string.Empty, 0);
@@ -401,16 +416,23 @@ public class FsmPlaymaker : IFsmMonoBehaviour
 
         for (var paramIdx = startIndex; paramIdx < endIndex; paramIdx++)
         {
-            var paramName = actionData.ParamName[paramIdx];
-            var paramObj = ConvertFsmObject(actionData, ref paramIdx);
-            fields.Add(new FsmDocumentNodeDataField(paramName, ConvertObjectToNodeFieldValue(paramObj, false)));
-            if (paramObj is FsmArrayInfo objArrayInf)
+            if (paramIdx < actionData.ParamName.Count)
             {
-                for (var eleIdx = 0; eleIdx < objArrayInf.Elements.Length; eleIdx++)
+                var paramName = actionData.ParamName[paramIdx];
+                var paramObj = ConvertFsmObject(actionData, ref paramIdx);
+                fields.Add(new FsmDocumentNodeDataField(paramName, ConvertObjectToNodeFieldValue(paramObj, false)));
+                if (paramObj is FsmArrayInfo objArrayInf)
                 {
-                    var element = objArrayInf.Elements[eleIdx];
-                    fields.Add(new FsmDocumentNodeDataField($"{paramName}[{eleIdx}]", ConvertObjectToNodeFieldValue(element, true)));
+                    for (var eleIdx = 0; eleIdx < objArrayInf.Elements.Length; eleIdx++)
+                    {
+                        var element = objArrayInf.Elements[eleIdx];
+                        fields.Add(new FsmDocumentNodeDataField($"{paramName}[{eleIdx}]", ConvertObjectToNodeFieldValue(element, true)));
+                    }
                 }
+            }
+            else
+            {
+                fields.Add(new FsmDocumentNodeDataField("invalid", ConvertObjectToNodeFieldValue("[out of bounds field]", false)));
             }
         }
     }
@@ -420,59 +442,71 @@ public class FsmPlaymaker : IFsmMonoBehaviour
         var paramDataType = actionData.ParamDataType[paramIdx];
         var paramDataPos = actionData.ParamDataPos[paramIdx];
         var paramByteDataSize = actionData.ParamByteDataSize[paramIdx];
+        var paramName = actionData.ParamName[paramIdx];
 
         var r = new BinaryReader(new MemoryStream(actionData.ByteData));
         r.BaseStream.Position = paramDataPos;
 
-        object ret = paramDataType switch
+        object ret;
+        try
         {
-            ParamDataType.Integer => r.ReadInt32(),
-            ParamDataType.FsmInt when Version == 1 => new FsmInt { Value = r.ReadInt32() },
-            ParamDataType.Enum => r.ReadInt32(),
-            ParamDataType.Boolean => r.ReadBoolean(),
-            ParamDataType.FsmBool when Version == 1 => new FsmBool { Value = r.ReadBoolean() },
-            ParamDataType.Float => r.ReadSingle(),
-            ParamDataType.FsmFloat when Version == 1 => new FsmFloat { Value = r.ReadSingle() },
-            ParamDataType.String => Encoding.UTF8.GetString(r.ReadBytes(paramByteDataSize)),
-            ParamDataType.FsmEvent when Version == 1 => new FsmEvent { Name = Encoding.UTF8.GetString(r.ReadBytes(paramByteDataSize)) },
-            ParamDataType.Vector2 => new Vector2 { X = r.ReadSingle(), Y = r.ReadSingle() },
-            ParamDataType.FsmVector2 when Version == 1 => new FsmVector2 { Value = new Vector2 { X = r.ReadSingle(), Y = r.ReadSingle() } },
-            ParamDataType.Vector3 => new Vector3 { X = r.ReadSingle(), Y = r.ReadSingle(), Z = r.ReadSingle() },
-            ParamDataType.FsmVector3 when Version == 1 => new FsmVector3 { Value = new Vector3 { X = r.ReadSingle(), Y = r.ReadSingle(), Z = r.ReadSingle() } },
-            ParamDataType.Quaternion => new Quaternion { X = r.ReadSingle(), Y = r.ReadSingle(), Z = r.ReadSingle(), W = r.ReadSingle() },
-            ParamDataType.FsmQuaternion when Version == 1 => new FsmQuaternion { Value = new Quaternion { X = r.ReadSingle(), Y = r.ReadSingle(), Z = r.ReadSingle(), W = r.ReadSingle() } },
-            ParamDataType.Color => new EngineColor { R = r.ReadSingle(), G = r.ReadSingle(), B = r.ReadSingle(), A = r.ReadSingle() },
-            ParamDataType.FsmColor when Version == 1 => new FsmColor { Value = new EngineColor { R = r.ReadSingle(), G = r.ReadSingle(), B = r.ReadSingle(), A = r.ReadSingle() } },
-            ParamDataType.Rect => new Rect { X = r.ReadSingle(), Y = r.ReadSingle(), Width = r.ReadSingle(), Height = r.ReadSingle() },
-            ParamDataType.FsmRect when Version == 1 => new FsmRect { Value = new Rect { X = r.ReadSingle(), Y = r.ReadSingle(), Width = r.ReadSingle(), Height = r.ReadSingle() } },
-            /////////////////////////////////////////////////////////
+            ret = paramDataType switch
+            {
+                ParamDataType.Integer => r.ReadInt32(),
+                ParamDataType.FsmInt when Version == 1 => new FsmInt { Value = r.ReadInt32() },
+                ParamDataType.Enum => r.ReadInt32(),
+                ParamDataType.Boolean => r.ReadBoolean(),
+                ParamDataType.FsmBool when Version == 1 => new FsmBool { Value = r.ReadBoolean() },
+                ParamDataType.Float => r.ReadSingle(),
+                ParamDataType.FsmFloat when Version == 1 => new FsmFloat { Value = r.ReadSingle() },
+                ParamDataType.String => Encoding.UTF8.GetString(r.ReadBytes(paramByteDataSize)),
+                ParamDataType.FsmEvent when Version == 1 => new FsmEvent { Name = Encoding.UTF8.GetString(r.ReadBytes(paramByteDataSize)) },
+                ParamDataType.Vector2 => new Vector2 { X = r.ReadSingle(), Y = r.ReadSingle() },
+                ParamDataType.FsmVector2 when Version == 1 => new FsmVector2 { Value = new Vector2 { X = r.ReadSingle(), Y = r.ReadSingle() } },
+                ParamDataType.Vector3 => new Vector3 { X = r.ReadSingle(), Y = r.ReadSingle(), Z = r.ReadSingle() },
+                ParamDataType.FsmVector3 when Version == 1 => new FsmVector3 { Value = new Vector3 { X = r.ReadSingle(), Y = r.ReadSingle(), Z = r.ReadSingle() } },
+                ParamDataType.Quaternion => new Quaternion { X = r.ReadSingle(), Y = r.ReadSingle(), Z = r.ReadSingle(), W = r.ReadSingle() },
+                ParamDataType.FsmQuaternion when Version == 1 => new FsmQuaternion { Value = new Quaternion { X = r.ReadSingle(), Y = r.ReadSingle(), Z = r.ReadSingle(), W = r.ReadSingle() } },
+                ParamDataType.Color => new EngineColor { R = r.ReadSingle(), G = r.ReadSingle(), B = r.ReadSingle(), A = r.ReadSingle() },
+                ParamDataType.FsmColor when Version == 1 => new FsmColor { Value = new EngineColor { R = r.ReadSingle(), G = r.ReadSingle(), B = r.ReadSingle(), A = r.ReadSingle() } },
+                ParamDataType.Rect => new Rect { X = r.ReadSingle(), Y = r.ReadSingle(), Width = r.ReadSingle(), Height = r.ReadSingle() },
+                ParamDataType.FsmRect when Version == 1 => new FsmRect { Value = new Rect { X = r.ReadSingle(), Y = r.ReadSingle(), Width = r.ReadSingle(), Height = r.ReadSingle() } },
+                /////////////////////////////////////////////////////////
 
-            ParamDataType.FsmBool when Version > 1 => actionData.FsmBoolParams[paramDataPos],
-            ParamDataType.FsmInt when Version > 1 => actionData.FsmIntParams[paramDataPos],
-            ParamDataType.FsmFloat when Version > 1 => actionData.FsmFloatParams[paramDataPos],
-            ParamDataType.FsmVector2 when Version > 1 => actionData.FsmVector2Params[paramDataPos],
-            ParamDataType.FsmVector3 when Version > 1 => actionData.FsmVector3Params[paramDataPos],
-            ParamDataType.FsmQuaternion when Version > 1 => actionData.FsmQuaternionParams[paramDataPos],
-            ParamDataType.FsmColor when Version > 1 => actionData.FsmColorParams[paramDataPos],
-            ParamDataType.FsmRect when Version > 1 => actionData.FsmRectParams[paramDataPos],
-            ///////////////////////////////////////////////////////// 
-            ParamDataType.FsmEnum => actionData.FsmEnumParams[paramDataPos],
-            ParamDataType.FsmGameObject => actionData.FsmGameObjectParams[paramDataPos],
-            ParamDataType.FsmOwnerDefault => actionData.FsmOwnerDefaultParams[paramDataPos],
-            ParamDataType.FsmObject => actionData.FsmObjectParams[paramDataPos],
-            ParamDataType.FsmVar => actionData.FsmVarParams[paramDataPos],
-            ParamDataType.FsmString => actionData.FsmStringParams[paramDataPos],
-            ParamDataType.FsmEvent => actionData.StringParams[paramDataPos],
-            ParamDataType.FsmEventTarget => actionData.FsmEventTargetParams[paramDataPos],
-            ParamDataType.FsmArray => actionData.FsmArrayParams[paramDataPos],
-            ParamDataType.ObjectReference => new FsmObject { Value = actionData.UnityObjectParams[paramDataPos] },
-            ParamDataType.FunctionCall => actionData.FunctionCallParams[paramDataPos],
-            ParamDataType.Array => ConvertActionDataArray(actionData, ref paramIdx),
-            ParamDataType.FsmProperty => actionData.FsmPropertyParams[paramDataPos],
-            ParamDataType.FsmMaterial => new FsmMaterial(actionData.FsmObjectParams[paramDataPos]),
-            ParamDataType.FsmTexture => new FsmTexture(actionData.FsmObjectParams[paramDataPos]),
-            _ => $"[{paramDataType} not implemented]",
-        };
+                ParamDataType.FsmBool when Version > 1 => actionData.FsmBoolParams[paramDataPos],
+                ParamDataType.FsmInt when Version > 1 => actionData.FsmIntParams[paramDataPos],
+                ParamDataType.FsmFloat when Version > 1 => actionData.FsmFloatParams[paramDataPos],
+                ParamDataType.FsmVector2 when Version > 1 => actionData.FsmVector2Params[paramDataPos],
+                ParamDataType.FsmVector3 when Version > 1 => actionData.FsmVector3Params[paramDataPos],
+                ParamDataType.FsmQuaternion when Version > 1 => actionData.FsmQuaternionParams[paramDataPos],
+                ParamDataType.FsmColor when Version > 1 => actionData.FsmColorParams[paramDataPos],
+                ParamDataType.FsmRect when Version > 1 => actionData.FsmRectParams[paramDataPos],
+                ///////////////////////////////////////////////////////// 
+                ParamDataType.FsmEnum => actionData.FsmEnumParams[paramDataPos],
+                ParamDataType.FsmGameObject => actionData.FsmGameObjectParams[paramDataPos],
+                ParamDataType.FsmOwnerDefault => actionData.FsmOwnerDefaultParams[paramDataPos],
+                ParamDataType.FsmObject => actionData.FsmObjectParams[paramDataPos],
+                ParamDataType.FsmVar => actionData.FsmVarParams[paramDataPos],
+                ParamDataType.FsmString => actionData.FsmStringParams[paramDataPos],
+                ParamDataType.FsmEvent => actionData.StringParams[paramDataPos],
+                ParamDataType.FsmEventTarget => actionData.FsmEventTargetParams[paramDataPos],
+                ParamDataType.FsmArray => actionData.FsmArrayParams[paramDataPos],
+                ParamDataType.ObjectReference => new FsmObject { Value = actionData.UnityObjectParams[paramDataPos] },
+                ParamDataType.FunctionCall => actionData.FunctionCallParams[paramDataPos],
+                ParamDataType.FsmTemplateControl => actionData.FsmTemplateControlParams[paramDataPos],
+                ParamDataType.Array => ConvertActionDataArray(actionData, ref paramIdx),
+                ParamDataType.FsmProperty => actionData.FsmPropertyParams[paramDataPos],
+                ParamDataType.FsmMaterial => new FsmMaterial(actionData.FsmObjectParams[paramDataPos]),
+                ParamDataType.FsmTexture => new FsmTexture(actionData.FsmObjectParams[paramDataPos]),
+                _ => $"[{paramDataType} not implemented]",
+            };
+        }
+        catch
+        {
+            // invalid read (probably out of bounds params array read)
+            ret = $"[invalid {paramDataType} variable]";
+        }
+
 
         if (Version == 1 && ret is NamedVariable namedVar)
         {
@@ -496,11 +530,40 @@ public class FsmPlaymaker : IFsmMonoBehaviour
         return ret;
     }
 
+    private static bool WillTypeReadBuffer(ParamDataType paramDataType, int version)
+    {
+        return paramDataType switch
+        {
+            ParamDataType.Integer => true,
+            ParamDataType.FsmInt when version == 1 => true,
+            ParamDataType.Enum => true,
+            ParamDataType.Boolean => true,
+            ParamDataType.FsmBool when version == 1 => true,
+            ParamDataType.Float => true,
+            ParamDataType.FsmFloat when version == 1 => true,
+            ParamDataType.String => true,
+            ParamDataType.FsmEvent when version == 1 => true,
+            ParamDataType.Vector2 => true,
+            ParamDataType.FsmVector2 when version == 1 => true,
+            ParamDataType.Vector3 => true,
+            ParamDataType.FsmVector3 when version == 1 => true,
+            ParamDataType.Quaternion => true,
+            ParamDataType.FsmQuaternion when version == 1 => true,
+            ParamDataType.Color => true,
+            ParamDataType.FsmColor when version == 1 => true,
+            ParamDataType.Rect => true,
+            ParamDataType.FsmRect when version == 1 => true,
+            _ => false,
+        };
+    }
+
     private static FsmDocumentNodeFieldValue ConvertObjectToNodeFieldValue(object obj, bool inArray)
     {
         string valueName;
         if (obj is NamedVariable nv)
             valueName = nv.Name;
+        else if (obj is FsmOwnerDefault fod)
+            valueName = fod.GameObject?.Name ?? string.Empty;
         else
             valueName = string.Empty;
 

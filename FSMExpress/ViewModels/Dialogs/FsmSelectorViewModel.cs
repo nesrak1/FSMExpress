@@ -2,9 +2,10 @@
 using AssetsTools.NET.Extra;
 using CommunityToolkit.Mvvm.ComponentModel;
 using FSMExpress.Common.Assets;
-using FSMExpress.Logic.Util;
-using FSMExpress.Services;
-using FSMExpress.Util;
+using FSMExpress.Common.Logic.Util;
+using FSMExpress.Common.Services;
+using FSMExpress.Common.Util;
+using FSMExpress.Common.ViewModels;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -14,13 +15,13 @@ using System.Threading.Tasks;
 // todo: this needs to be genericized
 
 namespace FSMExpress.ViewModels.Dialogs;
-public partial class FsmSelectorViewModel : ViewModelBase, IDialogAware<FsmSelectorListEntry>
+public partial class FsmSelectorViewModel : ViewModelBase, IDialogAware<IList<FsmSelectorListEntry>>
 {
     [ObservableProperty]
     private string _searchText = "";
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsFsmSelected))]
-    public FsmSelectorListEntry? _selectedEntry;
+    public ObservableCollection<FsmSelectorListEntry> _selectedEntries = [];
     [ObservableProperty]
     private RangeObservableCollection<FsmSelectorListEntry> _entries = [];
 
@@ -33,9 +34,9 @@ public partial class FsmSelectorViewModel : ViewModelBase, IDialogAware<FsmSelec
     public string Title => "FSM Selector";
     public int Width => 350;
     public int Height => 450;
-    public event Action<FsmSelectorListEntry?>? RequestClose;
+    public event Action<IList<FsmSelectorListEntry>?>? RequestClose;
 
-    public bool IsFsmSelected => SelectedEntry != null;
+    public bool IsFsmSelected => SelectedEntries.Count > 0;
 
     public Task AsyncInit() => FillFsmEntries();
 
@@ -57,7 +58,7 @@ public partial class FsmSelectorViewModel : ViewModelBase, IDialogAware<FsmSelec
             Entries.AddRange(_internalEntries.Where(e => e.Name.Contains(searchText, StringComparison.OrdinalIgnoreCase)));
 
         if (Entries.Count > 0)
-            SelectedEntry = Entries[0];
+            SelectedEntries = [Entries[0]];
     }
 
     public async Task FillFsmEntries()
@@ -106,6 +107,12 @@ public partial class FsmSelectorViewModel : ViewModelBase, IDialogAware<FsmSelec
                 var fsmPtr = new AssetPPtr(_fileInst.name, info.PathId);
                 _internalEntries.Add(new FsmSelectorListEntry(fsmName, fsmPtr));
             }
+            if (fsmTemplateSis.Contains(infoSi))
+            {
+                var fsmName = GetFSMNameFastTemplate(_manager, _fileInst, info, afNamer);
+                var fsmPtr = new AssetPPtr(_fileInst.name, info.PathId);
+                _internalEntries.Add(new FsmSelectorListEntry(fsmName, fsmPtr));
+            }
         }
 
         _internalEntries.Sort((a, b) => a.Name.CompareTo(b.Name));
@@ -136,11 +143,32 @@ public partial class FsmSelectorViewModel : ViewModelBase, IDialogAware<FsmSelec
         return $"{goName} - {fsmName}";
     }
 
-    public void PickSelectedEntry()
+    private static string GetFSMNameFastTemplate(AssetsManager manager, AssetsFileInstance fileInst, AssetFileInfo info, AfAssetNamer namer)
     {
-        if (SelectedEntry is not null)
+        var fsmTemp = manager.GetTemplateBaseField(fileInst, info);
+
+        var nameIndex = fsmTemp.Children.FindIndex(monoTemp => monoTemp.Name == "name");
+        if (nameIndex != -1)
         {
-            RequestClose?.Invoke(SelectedEntry);
+            fsmTemp.Children.RemoveRange(nameIndex + 1, fsmTemp.Children.Count - (nameIndex + 1));
+        }
+
+        AssetTypeValueField? monoBf;
+        lock (fileInst.LockReader)
+        {
+            monoBf = fsmTemp.MakeValue(fileInst.file.Reader, info.GetAbsoluteByteOffset(fileInst.file));
+        }
+
+        var fsmName = monoBf["fsm"]["name"].AsString;
+        var name = monoBf["m_Name"].AsString;
+        return $"{fsmName} = {name}";
+    }
+
+    public void PickSelectedEntries()
+    {
+        if (SelectedEntries.Count > 0)
+        {
+            RequestClose?.Invoke(SelectedEntries);
         }
     }
 

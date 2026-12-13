@@ -24,7 +24,7 @@ public partial class FsmSelectorView : UserControl
             e.Handled = true;
             if (DataContext is FsmSelectorViewModel vm)
             {
-                vm.PickSelectedEntry();
+                vm.PickSelectedEntries();
             }
         }
         else if (e.Key == Key.Escape)
@@ -41,7 +41,7 @@ public partial class FsmSelectorView : UserControl
     {
         if (DataContext is FsmSelectorViewModel vm)
         {
-            vm.PickSelectedEntry();
+            vm.PickSelectedEntries();
         }
     }
 }
