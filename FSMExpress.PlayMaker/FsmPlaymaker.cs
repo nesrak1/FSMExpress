@@ -601,7 +601,7 @@ public class FsmPlaymaker : IFsmMonoBehaviour
         DrawingColor.FromArgb(116, 143, 201),
         DrawingColor.FromArgb(58, 182, 166),
         DrawingColor.FromArgb(93, 164, 53),
-        DrawingColor.FromArgb(225, 254, 50),
+        DrawingColor.FromArgb(164, 160, 53),
         DrawingColor.FromArgb(235, 131, 46),
         DrawingColor.FromArgb(187, 75, 75),
         DrawingColor.FromArgb(117, 53, 164)
@@ -613,7 +613,7 @@ public class FsmPlaymaker : IFsmMonoBehaviour
         DrawingColor.FromArgb(197, 213, 248),
         DrawingColor.FromArgb(159, 225, 216),
         DrawingColor.FromArgb(183, 225, 159),
-        DrawingColor.FromArgb(225, 254, 102),
+        DrawingColor.FromArgb(225, 223, 159),
         DrawingColor.FromArgb(255, 198, 152),
         DrawingColor.FromArgb(225, 159, 160),
         DrawingColor.FromArgb(197, 159, 225)
